@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { type Dirent, constants as fsConstants } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative } from "node:path";
 import { ensureGuestAssets, hasGuestAssets } from "@earendil-works/gondolin";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
@@ -18,6 +18,7 @@ import {
 } from "@mariozechner/pi-coding-agent";
 import { Box, Text } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
+import type { TemplateCard } from "@wecom/aibot-node-sdk";
 import {
 	CHAT_CONFIG_PATH,
 	CHAT_HOME,
@@ -441,11 +442,19 @@ export default function (pi: ExtensionAPI) {
 	let chatTurnInFlight = false;
 	let configLoadedAtLeastOnce = false;
 	let typingInterval: ReturnType<typeof setInterval> | undefined;
+	let lastWecomPreviewAt = 0;
+	let pendingWecomPreview = Promise.resolve();
 	let workerStatusInterval: ReturnType<typeof setInterval> | undefined;
 	let queuedOutboundAttachments: string[] = [];
 	let pendingChatDispatch = false;
 	let pendingControlAction: (() => Promise<void>) | undefined;
 	let activeTriggerMessageId: string | undefined;
+
+	function setWecomTools(enabled: boolean): void {
+		const wecomTools = ["chat_wecom_card", "chat_wecom_media"];
+		const active = pi.getActiveTools().filter((tool) => !wecomTools.includes(tool));
+		pi.setActiveTools(enabled ? [...active, ...wecomTools] : active);
+	}
 
 	function persistChatState(conversationId?: string): void {
 		pi.appendEntry<PersistedChatState>(SESSION_STATE_CUSTOM_TYPE, { conversationId });
@@ -678,6 +687,10 @@ export default function (pi: ExtensionAPI) {
 			liveConnection = await connectLive(
 				conversation,
 				{
+					hasMessage: (messageId) => runtime?.hasInboundMessage(messageId) ?? false,
+					onEvent: async (event) => {
+						await runtime?.recordWecomEvent(event);
+					},
 					onMessage: async (input, checkpoint) => {
 						if (!runtime) return;
 						const secretResult = tryDecryptSecret(input.text);
@@ -785,6 +798,7 @@ export default function (pi: ExtensionAPI) {
 			return false;
 		}
 		persistChatState(conversation.conversationId);
+		if (conversation.service === "wecom") setWecomTools(true);
 		startWorkerStatusLoop(ctx);
 		if (interactive) ctx.ui.notify(`Connected ${conversation.conversationName}`, "info");
 		await showChatContextMessage();
@@ -1034,6 +1048,51 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerTool({
+		name: "chat_wecom_card",
+		label: "WeCom Card",
+		description: "Send, reply with or update a WeCom template card in the current conversation.",
+		parameters: Type.Object({
+			card: Type.Object({ card_type: Type.String() }, { additionalProperties: true }),
+			mode: Type.Optional(Type.Union([Type.Literal("push"), Type.Literal("reply"), Type.Literal("update")])),
+			content: Type.Optional(Type.String({ description: "Combine Markdown with a card in reply mode." })),
+			feedbackId: Type.Optional(Type.String({ description: "Optional feedback ID for a card reply." })),
+			userIds: Type.Optional(Type.Array(Type.String(), { description: "Limit a card update to these user IDs." })),
+		}),
+		async execute(_toolCallId, params, signal) {
+			if (!chatTurnInFlight || !liveConnection?.sendCard) throw new Error("No active WeCom conversation");
+			signal?.throwIfAborted();
+			const { card, ...options } = params;
+			await liveConnection.sendCard(card as TemplateCard, options);
+			return { content: [{ type: "text", text: "WeCom card sent." }], details: {} };
+		},
+	});
+
+	pi.registerTool({
+		name: "chat_wecom_media",
+		label: "WeCom Media",
+		description: "Send an image, video, AMR voice message, or file to the current WeCom conversation.",
+		parameters: Type.Object({
+			path: Type.String(),
+			mode: Type.Optional(Type.Union([Type.Literal("push"), Type.Literal("reply")])),
+			type: Type.Optional(
+				Type.Union([Type.Literal("file"), Type.Literal("image"), Type.Literal("voice"), Type.Literal("video")]),
+			),
+		}),
+		async execute(_toolCallId, params, signal) {
+			if (!chatTurnInFlight || !sandbox || !liveConnection?.sendMedia) throw new Error("No active WeCom conversation");
+			signal?.throwIfAborted();
+			const path = await sandbox.stageAttachment(params.path);
+			try {
+				signal?.throwIfAborted();
+				await liveConnection.sendMedia(path, params.mode, undefined, params.type);
+				return { content: [{ type: "text", text: "WeCom media sent." }], details: {} };
+			} finally {
+				await rm(path, { force: true }).catch(() => undefined);
+			}
+		},
+	});
+
+	pi.registerTool({
 		name: "chat_request_secret",
 		label: "Request Secret",
 		description:
@@ -1073,7 +1132,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	async function tryDispatch(ctx: ExtensionContext): Promise<void> {
-		if (!runtime || chatTurnInFlight || !ctx.isIdle()) return;
+		if (!runtime || !liveConnection || chatTurnInFlight || !ctx.isIdle()) return;
 		const next = runtime.beginNextJob();
 		if (!next) {
 			updateStatus(ctx);
@@ -1082,6 +1141,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			chatTurnInFlight = true;
 			activeTriggerMessageId = next.triggerMessageId;
+			lastWecomPreviewAt = 0;
 			queuedOutboundAttachments = [];
 			pendingChatDispatch = true;
 			liveConnection?.setReplyTo(activeTriggerMessageId);
@@ -1104,6 +1164,7 @@ export default function (pi: ExtensionAPI) {
 		if (runtime) await writeWorkerStatus(ctx, "disconnected").catch(() => undefined);
 		const connection = liveConnection;
 		liveConnection = undefined;
+		if (connection?.conversation.service === "wecom") setWecomTools(false);
 		if (connection) await connection.disconnect().catch(() => undefined);
 		const currentSandbox = sandbox;
 		sandbox = undefined;
@@ -1123,7 +1184,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_call", async (event) => {
 		if (!chatTurnInFlight) return;
 		if (
-			["read", "write", "edit", "bash", "chat_attach", "chat_history", "chat_request_secret"].includes(event.toolName)
+			["read", "write", "edit", "bash", "chat_attach", "chat_history", "chat_request_secret"].includes(
+				event.toolName,
+			) ||
+			(event.toolName === "chat_wecom_card" && liveConnection?.sendCard) ||
+			(event.toolName === "chat_wecom_media" && liveConnection?.sendMedia)
 		)
 			return;
 		return {
@@ -1133,7 +1198,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("chat-config", {
-		description: "Configure pi-chat Discord and Telegram accounts and channels",
+		description: "Configure pi-chat Discord, Telegram and WeCom accounts and channels",
 		handler: async (_args, ctx) => {
 			await loadConfigOnce();
 			const conversationId = runtime?.conversation.conversationId;
@@ -1359,6 +1424,21 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("agent_start", async (_event, _ctx) => {});
 
+	pi.on("message_update", async (event) => {
+		const connection = liveConnection;
+		if (!chatTurnInFlight || connection?.conversation.service !== "wecom") return;
+		if (event.assistantMessageEvent.type !== "text_delta" || Date.now() - lastWecomPreviewAt < 500) return;
+		const { text } = extractAssistantSummary([event.message]);
+		if (!text) return;
+		lastWecomPreviewAt = Date.now();
+		pendingWecomPreview = pendingWecomPreview
+			.then(() => (liveConnection === connection ? connection.syncPreview(text) : []))
+			.then(
+				() => undefined,
+				() => undefined,
+			);
+	});
+
 	pi.on("context", async (event) => {
 		return {
 			messages: event.messages.filter((message) => {
@@ -1400,8 +1480,10 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const summary = extractAssistantSummary(event.messages as unknown[]);
+		if (liveConnection?.conversation.service === "wecom") await pendingWecomPreview;
 		if (summary.stopReason === "aborted") {
 			stopTypingLoop();
+			if (liveConnection?.conversation.service === "wecom") await liveConnection.clearPreview();
 			chatTurnInFlight = false;
 			await runtime.failActiveJob("aborted");
 			const action = pendingControlAction;
@@ -1417,6 +1499,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (summary.stopReason === "error" || summary.stopReason === "length") {
 			stopTypingLoop();
+			if (liveConnection?.conversation.service === "wecom") await liveConnection.clearPreview();
 			chatTurnInFlight = false;
 			const errorMessage = summary.errorMessage || `agent ${summary.stopReason}`;
 			await runtime.failActiveJob(errorMessage);

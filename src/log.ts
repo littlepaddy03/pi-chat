@@ -107,10 +107,10 @@ function isPidAlive(pid: number): boolean {
 	}
 }
 
-export async function acquireConversationLock(conversation: ResolvedConversation, owner: string): Promise<void> {
-	await ensureConversationDirs(conversation);
+export async function acquireChatLock(lockPath: string, owner: string): Promise<void> {
+	await mkdir(dirname(lockPath), { recursive: true });
 	try {
-		const handle = await open(conversation.lockPath, "wx");
+		const handle = await open(lockPath, "wx");
 		try {
 			await handle.writeFile(`${owner}\n`, "utf8");
 		} finally {
@@ -122,11 +122,11 @@ export async function acquireConversationLock(conversation: ResolvedConversation
 			error && typeof error === "object" && "code" in error ? String((error as { code?: string }).code) : undefined;
 		if (code !== "EEXIST") throw error;
 	}
-	const existingOwner = (await readFile(conversation.lockPath, "utf8")).trim();
+	const existingOwner = (await readFile(lockPath, "utf8")).trim();
 	const existingPid = extractOwnerPid(existingOwner);
 	if (existingPid !== undefined && !isPidAlive(existingPid)) {
-		await unlink(conversation.lockPath).catch(() => undefined);
-		const handle = await open(conversation.lockPath, "wx");
+		await unlink(lockPath).catch(() => undefined);
+		const handle = await open(lockPath, "wx");
 		try {
 			await handle.writeFile(`${owner}\n`, "utf8");
 		} finally {
@@ -137,8 +137,17 @@ export async function acquireConversationLock(conversation: ResolvedConversation
 	throw new Error(`Conversation is already locked by ${existingOwner || "another pi-chat session"}`);
 }
 
+export async function releaseChatLock(lockPath: string): Promise<void> {
+	await unlink(lockPath).catch(() => undefined);
+}
+
+export async function acquireConversationLock(conversation: ResolvedConversation, owner: string): Promise<void> {
+	await ensureConversationDirs(conversation);
+	await acquireChatLock(conversation.lockPath, owner);
+}
+
 export async function releaseConversationLock(conversation: ResolvedConversation): Promise<void> {
-	await unlink(conversation.lockPath).catch(() => undefined);
+	await releaseChatLock(conversation.lockPath);
 }
 
 export async function materializeAttachments(

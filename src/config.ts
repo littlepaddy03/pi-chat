@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -20,7 +20,7 @@ function sanitizePathSegment(value: string): string {
 	return value.replace(/[^a-zA-Z0-9._-]+/g, "_");
 }
 
-function getAccountStorageDir(accountId: string): string {
+export function getAccountStorageDir(accountId: string): string {
 	return join(CHAT_HOME, "accounts", sanitizePathSegment(accountId));
 }
 
@@ -101,7 +101,13 @@ export async function removeChannelStorage(accountId: string, channelKey: string
 
 export async function saveChatConfig(config: ChatConfig): Promise<void> {
 	await ensureChatHome();
-	await writeFile(CHAT_CONFIG_PATH, `${JSON.stringify(config, null, "\t")}\n`, "utf8");
+	const handle = await open(CHAT_CONFIG_PATH, "w", 0o600);
+	try {
+		await handle.chmod(0o600);
+		await handle.writeFile(`${JSON.stringify(config, null, "\t")}\n`, "utf8");
+	} finally {
+		await handle.close();
+	}
 }
 
 export async function loadChatConfig(): Promise<ChatConfig> {

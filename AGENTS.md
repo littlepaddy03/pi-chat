@@ -1,11 +1,11 @@
 # pi-chat
 
-Pi extension bridging Discord and Telegram to a sandboxed pi session via Gondolin micro-VMs.
+Pi extension bridging Discord, Telegram, and WeCom to a sandboxed pi session via Gondolin micro-VMs.
 
 ## Architecture
 
 ```
-Discord/Telegram ←→ Live Adapter ←→ Runtime (log, jobs, slices) ←→ pi agent
+Discord/Telegram/WeCom ←→ Live Adapter ←→ Runtime (log, jobs, slices) ←→ pi agent
                                         ↕
                                    Gondolin VM (Alpine + bash)
                                    /workspace  /shared
@@ -44,9 +44,10 @@ Discord/Telegram ←→ Live Adapter ←→ Runtime (log, jobs, slices) ←→ p
 
 ### Live adapters
 - `src/live/types.ts` — `LiveConnection` and `LiveConnectionHandlers` interfaces.
-- `src/live/index.ts` — Adapter router (Discord vs Telegram).
+- `src/live/index.ts` — Adapter router.
 - `src/live/discord.ts` — Discord adapter: discord.js gateway, catch-up pagination, REST message sending with chunking and formatting, reply-to, auto-reconnect on disconnect.
 - `src/live/telegram.ts` — Telegram adapter: long-polling, media group debounce, initial catch-up, chunked sending with Markdown formatting.
+- `src/live/wecom.ts` — WeCom callback normalization, streamed replies, cards and media. `wecom-broker.ts` shares one SDK connection per bot account across local workers.
 - `src/live/common.ts` — Shared: attachment download/storage, MIME detection, bot mention detection.
 
 ### Rendering
@@ -66,6 +67,7 @@ Discord/Telegram ←→ Live Adapter ←→ Runtime (log, jobs, slices) ←→ p
 - `src/tui/dialogs.ts` — Shared dialog helpers: select, notice, loader, toggle.
 - `src/tui/discord-setup.ts` — Guided Discord account setup (token, server selection, invite flow).
 - `src/tui/telegram-setup.ts` — Guided Telegram account setup (token, DM/group observation).
+- `src/tui/wecom-setup.ts` — Guided WeCom account setup (Bot ID and Secret, DM/group pairing code).
 
 ## Storage layout
 

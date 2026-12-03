@@ -14,7 +14,6 @@ import type {
 	DiscordAccountConfig,
 	GondolinConfig,
 	GondolinSecretConfig,
-	TelegramAccountConfig,
 } from "../core/config-types.js";
 import type { DiscoveredChannel, DiscoveredRole, DiscoveredUser, DiscoverySnapshot } from "../core/discovery-types.js";
 import { makeChannelKey } from "../core/keys.js";
@@ -23,6 +22,7 @@ import { refreshAccountSnapshot, updateAccountIdentityFromSnapshot } from "../se
 import { selectItem, showNotice, toggleItems } from "./dialogs.js";
 import { createDiscordAccountWithGuidedSetup } from "./discord-setup.js";
 import { addTelegramObservedTargetToAccount, createTelegramAccountWithGuidedSetup } from "./telegram-setup.js";
+import { addWecomChannel, createWecomAccount } from "./wecom-setup.js";
 
 function accountDescription(account: ChatAccountConfig, snapshot: DiscoverySnapshot | undefined): string {
 	const parts: string[] = [account.service];
@@ -165,6 +165,7 @@ async function promptAccessPolicy(
 	current: AccessPolicy,
 	snapshot: DiscoverySnapshot | undefined,
 	dm: boolean,
+	manualUsers = false,
 ): Promise<AccessPolicy | undefined> {
 	let policy: AccessPolicy = { ...current };
 	while (true) {
@@ -201,6 +202,26 @@ async function promptAccessPolicy(
 			continue;
 		}
 		if (choice === "users") {
+			if (manualUsers) {
+				const input = await ctx.ui.input("Allowed WeCom user IDs (comma-separated)", policy.allowedUserIds?.join(", "));
+				if (input !== undefined) {
+					const ids = [
+						...new Set(
+							input
+								.split(",")
+								.map((entry) => entry.trim())
+								.filter(Boolean),
+						),
+					];
+					if (
+						ids.length > 0 ||
+						(await ctx.ui.confirm("Allow everyone in this chat", "Clear the WeCom user ID allowlist?"))
+					) {
+						policy = { ...policy, allowedUserIds: ids.length ? ids : undefined };
+					}
+				}
+				continue;
+			}
 			const items = toUserToggleItems(snapshot?.users ?? [], policy.allowedUserIds ?? []);
 			if (items.length === 0) {
 				await showNotice(ctx, "No discovered users", "No discovered users available for this account.", "warning");
@@ -275,6 +296,7 @@ async function configureConfiguredChannel(
 				channel.access ?? defaultAccess(channel.dm ?? false),
 				snapshot,
 				channel.dm ?? false,
+				account.service === "wecom",
 			);
 			if (!access) continue;
 			channel.access = access;
@@ -364,25 +386,29 @@ async function configureDiscordAccount(ctx: ExtensionContext, accountId: string)
 	}
 }
 
-async function configureTelegramAccount(ctx: ExtensionContext, accountId: string): Promise<void> {
+async function configureBotAccount(ctx: ExtensionContext, accountId: string): Promise<void> {
 	while (true) {
 		const config = await loadChatConfig();
-		const account = config.accounts[accountId] as TelegramAccountConfig | undefined;
-		if (!account || account.service !== "telegram") return;
+		const account = config.accounts[accountId];
+		if (!account || account.service === "discord") return;
 		const channelChoices = Object.entries(account.channels).map(([key, channel]) => ({
 			value: key,
 			label: key,
 			description: `${channel.name ?? channel.id}${channel.dm ? " • dm" : " • group"}`,
 		}));
-		const choice = await selectItem(ctx, `${accountId} (@${account.botUsername ?? "bot"})`, [
-			{ value: "secrets", label: "Secrets", description: secretSummary(account.gondolin) },
-			{ value: "add-dm", label: "Add DM", description: "Pair a DM by sending /start to the bot" },
-			{ value: "add-group", label: "Add group", description: "Observe activity after adding the bot to a group" },
-			{ value: "refresh", label: "Refresh bot info" },
-			{ value: "delete", label: "Delete account", description: "Remove account and all configured channels" },
-			...channelChoices,
-			{ value: "back", label: "Back" },
-		]);
+		const choice = await selectItem(
+			ctx,
+			`${accountId} (${account.service === "telegram" ? `@${account.botUsername ?? "bot"}` : account.botId})`,
+			[
+				{ value: "secrets", label: "Secrets", description: secretSummary(account.gondolin) },
+				{ value: "add-dm", label: "Add DM", description: "Pair a direct conversation by messaging the bot" },
+				{ value: "add-group", label: "Add group", description: "Observe activity after adding the bot to a group" },
+				{ value: "refresh", label: "Refresh bot info" },
+				{ value: "delete", label: "Delete account", description: "Remove account and all configured channels" },
+				...channelChoices,
+				{ value: "back", label: "Back" },
+			],
+		);
 		if (!choice || choice === "back") return;
 		if (choice === "secrets") {
 			await configureSecrets(ctx, `${accountId} secrets`, account.gondolin, async (next) => {
@@ -393,11 +419,13 @@ async function configureTelegramAccount(ctx: ExtensionContext, accountId: string
 			continue;
 		}
 		if (choice === "add-dm") {
-			await addTelegramObservedTargetToAccount(ctx, config, accountId, account, "dm");
+			if (account.service === "wecom") await addWecomChannel(ctx, config, accountId, account, true);
+			else await addTelegramObservedTargetToAccount(ctx, config, accountId, account, "dm");
 			continue;
 		}
 		if (choice === "add-group") {
-			await addTelegramObservedTargetToAccount(ctx, config, accountId, account, "group");
+			if (account.service === "wecom") await addWecomChannel(ctx, config, accountId, account, false);
+			else await addTelegramObservedTargetToAccount(ctx, config, accountId, account, "group");
 			continue;
 		}
 		if (choice === "refresh") {
@@ -424,7 +452,7 @@ async function configureAccount(ctx: ExtensionContext, accountId: string): Promi
 	const account = config.accounts[accountId];
 	if (!account) return;
 	if (account.service === "discord") return configureDiscordAccount(ctx, accountId);
-	if (account.service === "telegram") return configureTelegramAccount(ctx, accountId);
+	return configureBotAccount(ctx, accountId);
 }
 
 export async function runChatConfigUI(ctx: ExtensionContext): Promise<void> {
@@ -446,7 +474,7 @@ export async function runChatConfigUI(ctx: ExtensionContext): Promise<void> {
 				label: accountId,
 				description: accountDescription(config.accounts[accountId], snapshot),
 			})),
-			{ value: "__create__", label: "+ Create account", description: "Create a Telegram or Discord account" },
+			{ value: "__create__", label: "+ Create account", description: "Create a WeCom, Telegram or Discord account" },
 		]);
 		if (!choice) return;
 		if (choice === "__secrets__") {
@@ -460,8 +488,14 @@ export async function runChatConfigUI(ctx: ExtensionContext): Promise<void> {
 			const serviceChoice = await selectItem(ctx, "Create account", [
 				{ value: "telegram", label: "Telegram" },
 				{ value: "discord", label: "Discord" },
+				{ value: "wecom", label: "WeCom (企业微信)" },
 			]);
 			if (!serviceChoice) continue;
+			if (serviceChoice === "wecom") {
+				const accountId = await createWecomAccount(ctx, config);
+				if (accountId) await configureAccount(ctx, accountId);
+				continue;
+			}
 			if (serviceChoice === "telegram") {
 				const accountId = await createTelegramAccountWithGuidedSetup(ctx, config);
 				if (accountId) await configureAccount(ctx, accountId);

@@ -2,7 +2,7 @@ import type { ChatAccountConfig, ChatService } from "../core/config-types.js";
 import type { AccountValidationResult, DiscoverySnapshot } from "../core/discovery-types.js";
 
 export interface AccountDraft {
-	service: ChatService;
+	service: Exclude<ChatService, "wecom">;
 	botToken: string;
 	name?: string;
 }

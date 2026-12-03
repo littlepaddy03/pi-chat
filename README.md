@@ -1,6 +1,6 @@
 # pi-chat
 
-A pi extension that bridges Discord and Telegram channels to a sandboxed pi session. Each connected channel gets its own [Gondolin](https://github.com/earendil-works/gondolin) micro-VM with persistent workspace, shared storage, memory, and skills.
+A pi extension that bridges Discord, Telegram, and WeCom channels to a sandboxed pi session. Each connected channel gets its own [Gondolin](https://github.com/earendil-works/gondolin) micro-VM with persistent workspace, shared storage, memory, and skills.
 
 ## Quick Start
 
@@ -21,14 +21,14 @@ pi -e /path/to/pi-chat
 
 - [QEMU](https://www.qemu.org/) installed (`brew install qemu` on macOS)
 - Gondolin guest image (downloaded automatically on first connect)
-- A Discord bot token or Telegram bot token
+- A Discord bot token, Telegram bot token, or WeCom AI Bot ID and long-connection Secret
 - `tmux` for multi-channel worker orchestration
 
 ---
 
 ## Features
 
-- **Discord server channels** and **Telegram DMs/groups**
+- **Discord server channels**, **Telegram DMs/groups**, and **WeCom DMs/internal groups**
 - **Gondolin VM sandbox** per connection — tools run inside an isolated Alpine Linux micro-VM
 - **Persistent workspace** and **shared storage** across sessions
 - **Streamed preview** responses with edit-in-place
@@ -59,6 +59,27 @@ pi -e /path/to/pi-chat
 2. Run `/chat-config` → Create account → Telegram
 3. Enter your bot token
 4. Add DMs or groups through the guided setup
+
+### WeCom (企业微信)
+
+1. Create an intelligent bot in the WeCom app, choose API mode and **WebSocket long connection**, and copy the Bot ID and Secret.
+2. Run `/chat-config` → Create account → WeCom and enter those credentials.
+3. Select **Add DM** or **Add group** and send the generated pairing code. In a group, mention the bot. Pairing authorizes the sender. Use **Edit access policy** to add other WeCom user IDs.
+4. Use `/chat-connect` or `/chat-spawn-all`. Configured chat workers on the same host share one connection per account. Keep that host online to receive and complete work.
+
+WeCom account options in `~/.pi/agent/chat/config.json` include `wsUrl` for a private deployment, `welcomeText` or `welcomeCard` for the enter-chat callback, and `collectFeedback` to request feedback on streamed responses. Set `botDisplayName` to the name shown in WeCom so group control commands can remove the leading mention. Set `cardUpdates` to a map of button event keys to replacement card objects for updates that must run without waiting for a model turn. The account's Bot Secret belongs on the host. Keep the configuration file private.
+
+| Capability | How to verify |
+|---|---|
+| Receive and reply | Send text in a paired DM and mention the bot in a paired group. Confirm the reply appears in the same chat. Long turns can deliver the final text as a proactive message after the callback window expires. |
+| Stream a reply | Ask for a multi-paragraph response. Watch the interim text update, then check the final response. |
+| Receive media | Send an image, mixed text and image, a voice transcription, or a file or video where WeCom permits it. Send a quoted message to check the quoted text or media appears in context. |
+| Send media | Ask the bot to generate a file using `chat_attach`. `chat_wecom_media` can send a file, image, AMR voice message or video, as a push or as a reply tied to a recent callback. |
+| Send or update a template card | Use `chat_wecom_card` to push or reply with a documented card type. Reply mode can combine the card and Markdown. An update requires the original card interaction callback and must reach WeCom within five seconds. |
+| Welcome and feedback | Set `welcomeText` or `welcomeCard`, then enter a DM from an eligible account. Set `collectFeedback`, interact with feedback on a streamed reply, and inspect the `wecom_event` entries in the chat log. |
+| Reconnect and isolate | Connect two chats on the same Bot ID, interrupt the network, then send to both after reconnect. Each chat receives its own messages and workspace. The WebSocket adapter has no offline history replay. |
+
+Exact message eligibility, callback deadlines, card schemas, and media limits are documented by [WeCom](https://github.com/WecomTeam/aibot-node-sdk). The local protocol regression can be run with `npm run test:wecom`.
 
 ---
 

@@ -88,6 +88,14 @@ export interface ErrorRecord extends ChatRecordBase {
 	message: string;
 }
 
+export interface WecomEventRecord extends ChatRecordBase {
+	type: "wecom_event";
+	messageId: string;
+	event: string;
+	userId: string;
+	data: Record<string, unknown>;
+}
+
 export type ChatLogRecord =
 	| InboundMessageRecord
 	| OutboundMessageRecord
@@ -95,7 +103,8 @@ export type ChatLogRecord =
 	| JobQueuedRecord
 	| JobCompletedRecord
 	| JobFailedRecord
-	| ErrorRecord;
+	| ErrorRecord
+	| WecomEventRecord;
 
 export interface PendingJob {
 	jobId: string;

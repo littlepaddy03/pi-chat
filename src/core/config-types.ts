@@ -1,4 +1,6 @@
-export type ChatService = "telegram" | "discord";
+import type { TemplateCard } from "@wecom/aibot-node-sdk";
+
+export type ChatService = "telegram" | "discord" | "wecom";
 
 export type TriggerMode = "mention" | "message";
 
@@ -51,7 +53,19 @@ export interface DiscordAccountConfig extends BaseAccountConfig {
 	botUsername?: string;
 }
 
-export type ChatAccountConfig = TelegramAccountConfig | DiscordAccountConfig;
+export interface WecomAccountConfig extends BaseAccountConfig {
+	service: "wecom";
+	botId: string;
+	secret: string;
+	botDisplayName?: string;
+	wsUrl?: string;
+	welcomeText?: string;
+	welcomeCard?: TemplateCard;
+	collectFeedback?: boolean;
+	cardUpdates?: Record<string, TemplateCard>;
+}
+
+export type ChatAccountConfig = TelegramAccountConfig | DiscordAccountConfig | WecomAccountConfig;
 
 export interface ChatConfig {
 	botName?: string;

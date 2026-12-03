@@ -99,6 +99,20 @@ export class ConversationRuntime {
 		return this.armedAfterRecordId !== undefined;
 	}
 
+	hasInboundMessage(messageId: string): boolean {
+		return this.records.some(
+			(record) => (record.type === "inbound" || record.type === "wecom_event") && record.messageId === messageId,
+		);
+	}
+
+	async recordWecomEvent(event: { messageId: string; event: string; userId: string; data: Record<string, unknown> }) {
+		await this.appendRecord({
+			type: "wecom_event",
+			...buildBaseRecordFields(this.conversation, this.nextRecordId),
+			...event,
+		});
+	}
+
 	async disconnect(): Promise<void> {
 		await releaseConversationLock(this.conversation);
 	}
