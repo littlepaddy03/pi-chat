@@ -19,7 +19,7 @@ pi -e /path/to/pi-chat
 
 ### Requirements
 
-- [QEMU](https://www.qemu.org/) installed (`brew install qemu` on macOS)
+- [QEMU](https://www.qemu.org/) with `qemu-img` and a system emulator on `PATH` (`brew install qemu` on macOS). Gondolin's QEMU network backend requires `-netdev stream`, introduced in QEMU 7.2. Check `qemu-system-x86_64 -netdev help` (or `qemu-system-aarch64 -netdev help` on ARM64) for `stream`. On hosts that ship QEMU 6.2, a newer installation can run alongside the system package. Put its `bin` directory first on the Pi process's `PATH`.
 - Gondolin guest image (downloaded automatically on first connect)
 - A Discord bot token, Telegram bot token, or WeCom AI Bot ID and long-connection Secret
 - `tmux` for multi-channel worker orchestration
