@@ -72,7 +72,7 @@ WeCom account options in `~/.pi/agent/chat/config.json` include `wsUrl` for a pr
 | Capability | How to verify |
 |---|---|
 | Receive and reply | Send text in a paired DM and mention the bot in a paired group. Confirm the reply appears in the same chat. Long turns can deliver the final text as a proactive message after the callback window expires. |
-| Stream a reply | Ask for a multi-paragraph response. Watch the interim text update, then check the final response. |
+| Stream a reply | Ask for a multi-paragraph response. The preview and final streamed message support up to 20,480 UTF-8 bytes. Overflow and proactive Markdown messages use 4,096-byte chunks. |
 | Receive media | Send an image, mixed text and image, a voice transcription, or a file or video where WeCom permits it. Send a quoted message to check the quoted text or media appears in context. |
 | Send media | Ask the bot to generate a file using `chat_attach`. `chat_wecom_media` can send a file, image, AMR voice message or video, as a push or as a reply tied to a recent callback. |
 | Send or update a template card | Use `chat_wecom_card` to push or reply with a documented card type. Reply mode can combine the card and Markdown. An update requires the original card interaction callback and must reach WeCom within five seconds. |

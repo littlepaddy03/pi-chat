@@ -11,24 +11,24 @@ import { createWecomClient } from "./wecom-client.js";
 
 type Media = { kind: "image" | "file" | "video"; url: string; aeskey?: string };
 const REPLY_WINDOW_MS = 5 * 60_000;
-const MARKDOWN_BYTES = 4096;
+const STREAM_CONTENT_BYTES = 20_480; // Documented WeCom replyStream content limit.
+const PUSH_MARKDOWN_BYTES = 4096;
 
-function markdownChunks(text: string): string[] {
-	const chunks: string[] = [];
-	let chunk = "";
+function* markdownChunks(text: string, maxBytes: number): Generator<string, void> {
+	let start = 0;
+	let offset = 0;
 	let bytes = 0;
 	for (const character of text) {
 		const length = Buffer.byteLength(character);
-		if (bytes + length > MARKDOWN_BYTES) {
-			chunks.push(chunk);
-			chunk = "";
+		if (bytes + length > maxBytes) {
+			yield text.slice(start, offset);
+			start = offset;
 			bytes = 0;
 		}
-		chunk += character;
+		offset += character.length;
 		bytes += length;
 	}
-	if (chunk) chunks.push(chunk);
-	return chunks;
+	if (offset > start) yield text.slice(start, offset);
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -237,31 +237,34 @@ export async function connectWecomLive(
 	async function sendText(text: string, messageId?: string, signal?: AbortSignal, imagePaths: string[] = []) {
 		let id: string | undefined;
 		let deliveredImages = false;
-		const chunks = markdownChunks(formatMarkdownForService("wecom", text).text);
+		const markdown = formatMarkdownForService("wecom", text).text;
+		let remaining = markdown;
 		const original = messageId && frames.get(messageId);
-		for (const [index, content] of chunks.entries()) {
+		if (markdown && original && !preview?.done && Date.now() - original.received < REPLY_WINDOW_MS) {
 			signal?.throwIfAborted();
-			if (index === 0 && original && !preview?.done && Date.now() - original.received < REPLY_WINDOW_MS) {
-				const streamId = preview?.messageId === messageId ? preview.id : randomUUID();
-				try {
-					const response = await broker.request({
-						type: "stream",
-						frame: original.frame,
-						streamId,
-						imagePaths,
-						content,
-						done: true,
-						feedback: account.collectFeedback && !preview?.text ? { id: streamId } : undefined,
-					});
-					id = ackId(response);
-					deliveredImages = imagePaths.length > 0;
-					if (preview?.messageId === messageId) preview = undefined;
-					continue;
-				} catch (error) {
-					if (!(error instanceof WecomRejection)) throw error;
-					await noteError(error);
-				}
+			const content = markdownChunks(markdown, STREAM_CONTENT_BYTES).next().value ?? "";
+			const streamId = preview?.messageId === messageId ? preview.id : randomUUID();
+			try {
+				const response = await broker.request({
+					type: "stream",
+					frame: original.frame,
+					streamId,
+					imagePaths,
+					content,
+					done: true,
+					feedback: account.collectFeedback && !preview?.text ? { id: streamId } : undefined,
+				});
+				id = ackId(response);
+				deliveredImages = imagePaths.length > 0;
+				remaining = markdown.slice(content.length);
+				if (preview?.messageId === messageId) preview = undefined;
+			} catch (error) {
+				if (!(error instanceof WecomRejection)) throw error;
+				await noteError(error);
 			}
+		}
+		for (const content of markdownChunks(remaining, PUSH_MARKDOWN_BYTES)) {
+			signal?.throwIfAborted();
 			id = ackId(await broker.request({ type: "push", chatId, body: { msgtype: "markdown", markdown: { content } } }));
 		}
 		return { id, deliveredImages };
@@ -271,7 +274,7 @@ export async function connectWecomLive(
 		if (!replyTo) return [];
 		const original = frames.get(replyTo);
 		if (!original || Date.now() - original.received >= REPLY_WINDOW_MS) return [];
-		const content = markdownChunks(formatMarkdownForService("wecom", markdown).text)[0] || "";
+		const content = markdownChunks(formatMarkdownForService("wecom", markdown).text, STREAM_CONTENT_BYTES).next().value;
 		if (!content) return [];
 		if (preview?.messageId !== replyTo) preview = { messageId: replyTo, id: randomUUID(), text: "", done: false };
 		const current = preview;

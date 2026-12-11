@@ -26,6 +26,7 @@ test("WeCom shares an authenticated connection, routes callbacks, reconnects, an
 	}).listen(0, "127.0.0.1");
 	const sockets = new Set<WebSocket>();
 	const sent: Array<{ cmd: string; headers: { req_id: string }; body: Record<string, unknown> }> = [];
+	const errors: Error[] = [];
 	const received: string[] = [];
 	const events: string[] = [];
 	const downloads: Buffer[] = [];
@@ -37,6 +38,10 @@ test("WeCom shares an authenticated connection, routes callbacks, reconnects, an
 		socket.on("message", (raw) => {
 			const frame = JSON.parse(String(raw)) as (typeof sent)[number];
 			sent.push(frame);
+			if (frame.cmd === "aibot_respond_msg" && frame.headers.req_id === "request-reject-stream") {
+				socket.send(JSON.stringify({ headers: frame.headers, errcode: 40001, errmsg: "Stream rejected for test" }));
+				return;
+			}
 			const body =
 				frame.cmd === "aibot_upload_media_init"
 					? { upload_id: "upload-1" }
@@ -94,7 +99,7 @@ test("WeCom shares an authenticated connection, routes callbacks, reconnects, an
 					for (const attachment of message.attachments || []) downloads.push(await readFile(attachment.path));
 				},
 				onError: async (error) => {
-					throw error;
+					errors.push(error);
 				},
 			});
 			connections.push(connection);
@@ -179,6 +184,51 @@ test("WeCom shares an authenticated connection, routes callbacks, reconnects, an
 		assert.match(JSON.stringify(replies[0].body), /"feedback":/);
 		assert.match(JSON.stringify(replies[1].body), /"finish":true/);
 		assert.match(JSON.stringify(replies[1].body), /"msg_item":/);
+
+		// The preview fills the stream limit, and finalization only pushes the overflow.
+		const streamText = `${"界".repeat(6826)}ab`;
+		const firstPush = `🙂${"x".repeat(4091)}`;
+		const lastPush = "🙂tail";
+		const longReply = streamText + firstPush + lastPush;
+		deliver(socket, "long-task", "alice");
+		await waitFor(() => received.includes("alice:long-task"));
+		dm.setReplyTo("long-task");
+		const beforeLongReply = sent.length;
+		await dm.syncPreview(longReply);
+		await dm.send(longReply);
+		const [preview, final, ...overflow] = sent.slice(beforeLongReply);
+		assert.equal(preview.cmd, "aibot_respond_msg");
+		assert.equal(final.cmd, "aibot_respond_msg");
+		const stream = preview.body.stream as { id: string; content: string; finish: boolean };
+		assert.equal(Buffer.byteLength(stream.content), 20_480);
+		assert.equal(stream.content, streamText);
+		assert.equal(stream.finish, false);
+		assert.deepEqual(final.body.stream, { id: stream.id, content: streamText, finish: true });
+		assert.deepEqual(
+			overflow.map(({ cmd, body }) => [cmd, body.markdown]),
+			[
+				["aibot_send_msg", { content: firstPush }],
+				["aibot_send_msg", { content: lastPush }],
+			],
+		);
+
+		// A rejected stream must fall back with the entire reply at the smaller push limit.
+		deliver(socket, "reject-stream", "alice");
+		await waitFor(() => received.includes("alice:reject-stream"));
+		const beforeRejection = sent.length;
+		await dm.send(longReply, [], undefined, "reject-stream");
+		const [rejected, ...fallback] = sent.slice(beforeRejection);
+		assert.equal(rejected.cmd, "aibot_respond_msg");
+		const fallbackText = fallback.map(({ cmd, body }) => {
+			assert.equal(cmd, "aibot_send_msg");
+			const { content } = body.markdown as { content: string };
+			assert.ok(Buffer.byteLength(content) <= 4096);
+			return content;
+		});
+		assert.equal(fallbackText.join(""), longReply);
+		assert.equal(errors.length, 1);
+		assert.match(errors[0].message, /Stream rejected for test/);
+
 		await group.sendImmediate("Later result");
 		assert.equal(sent.at(-1)?.cmd, "aibot_send_msg");
 		assert.equal(sent.at(-1)?.body.chatid, "group");
